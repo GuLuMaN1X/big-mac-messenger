@@ -58,6 +58,22 @@ const loadChats = async (userId: string) => {
   }))
 }
 
+// Получение сообщений выбранного чата
+const loadMessages = async (chatId: string) => {
+  const { data, error } = await supabase
+    .from('messages')
+    .select('*')
+    .eq('chat_id', chatId)
+    .order('created_at', { ascending: true })
+
+  if (error) {
+    console.error('Ошибка загрузки сообщений:', error.message)
+    return []
+  }
+
+  return data ?? []
+}
+
 
 
 export default function Home() {
@@ -66,8 +82,53 @@ export default function Home() {
   const [status, setStatus] = useState('Нажми кнопку для проверки')
   const [isChecking, setIsChecking] = useState(true)
   const [chats, setChats] = useState<Awaited<ReturnType<typeof loadChats>>>([])
+  const [activeChatId, setActiveChatId] = useState<string | null>(null) //active chat
+  const [messages, setMessages] = useState<Awaited<ReturnType<typeof loadMessages>>>([])
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<any[]>([])
+  const [newMessage, setNewMessage] = useState('')
+  //активный чат
+  useEffect(() => {
+    if (!activeChatId) {
+      setMessages([])
+      return
+    }
+
+    const getMessages = async () => {
+      const chatMessages = await loadMessages(activeChatId)
+      setMessages(chatMessages)
+    }
+
+    getMessages()
+    const channel = supabase
+      .channel(`chat-${activeChatId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `chat_id=eq.${activeChatId}`,
+        },
+        (payload) => {
+          const newMessage = payload.new as Awaited<ReturnType<typeof loadMessages>>[number]
+
+          setMessages((currentMessages) => {
+            if (currentMessages.some((message) => message.id === newMessage.id)) {
+              return currentMessages
+            }
+
+            return [...currentMessages, newMessage]
+          })
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [activeChatId])
 
   // Проверка авторизации и загрузка чатов
   useEffect(() => {
@@ -78,6 +139,7 @@ export default function Home() {
         router.replace('/login')
         return
       }
+      setCurrentUserId(user.id)
 
       const userChats = await loadChats(user.id)
       setChats(userChats)
@@ -172,6 +234,30 @@ export default function Home() {
 
     alert('Чат успешно создан!')
   }
+  //отправка сообщения
+  const sendMessage = async () => {
+    if (!newMessage.trim() || !activeChatId) return
+
+    const { data: { user } } = await supabase.auth.getUser()
+
+    if (!user) return
+
+    const { error } = await supabase
+      .from('messages')
+      .insert({
+        chat_id: activeChatId,
+        sender_id: user.id,
+        content: newMessage.trim(),
+      })
+
+    if (error) {
+      console.error('Ошибка отправки сообщения:', error.message)
+      alert(error.message)
+      return
+    }
+
+    setNewMessage('')
+  }
   // Выход из аккаунта
   const handleLogout = async () => {
     const { error } = await supabase.auth.signOut()
@@ -232,12 +318,62 @@ export default function Home() {
           chats.map((chat) => (
             <div
               key={chat.id}
-              className="p-4 mb-2 bg-gray-800 rounded-lg text-white"
+              onClick={() => setActiveChatId(chat.id)}
+              className="p-4 mb-2 bg-gray-800 rounded-lg text-white cursor-pointer hover:bg-gray-700"
             >
               {chat.otherUser?.username ?? 'Неизвестный пользователь'}
             </div>
           ))
         )}
+      </div>
+
+      {activeChatId && (
+        <div className="mt-4 p-4 bg-gray-900 rounded-lg text-white">
+          <h3 className="text-lg font-bold mb-3">
+            Переписка
+          </h3>
+
+          {messages.length === 0 ? (
+            <p className="text-gray-400">
+              Пока нет сообщений
+            </p>
+          ) : (
+            messages.map((message) => {
+              const isMyMessage = message.sender_id === currentUserId
+
+              return (
+                <div
+                  key={message.id}
+                  className={`flex mb-2 ${isMyMessage ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`p-3 rounded-lg text-white ${isMyMessage ? 'bg-blue-600' : 'bg-gray-700'
+                      }`}
+                  >
+                    {message.content}
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+      )}
+
+      <div className="flex gap-2 mt-4">
+        <input
+          type="text"
+          value={newMessage}
+          onChange={(e) => setNewMessage(e.target.value)}
+          placeholder="Напиши сообщение..."
+          className="flex-1 p-3 rounded-lg bg-gray-700 text-white"
+        />
+
+        <button
+          onClick={sendMessage}
+          className="px-4 py-3 bg-blue-600 text-white rounded-lg"
+        >
+          Отправить
+        </button>
       </div>
 
       <button
